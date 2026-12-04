@@ -1,0 +1,18 @@
+services:
+  debian-xfce-playwright:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: debian-xfce-playwright
+    shm_size: '2gb'
+    ports:
+      - "6080:6080"   # noVNC Web 桌面访问端口
+      - "5900:5900"   # 传统 VNC 客户端端口
+      - "9222:9222"   # Playwright CDP 远程调试操控端口
+      - "49983:49983" # envd 服务端口
+    environment:
+      - SCREEN_WIDTH=1920
+      - SCREEN_HEIGHT=1080
+      - SCREEN_DEPTH=24
+      - ACCESS_KEY=mysecretkey   # 统一认证密钥（用于 noVNC 和 CDP URL 直连）
+    restart: unless-stopped

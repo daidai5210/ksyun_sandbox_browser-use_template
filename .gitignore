@@ -1,0 +1,10 @@
+# 镜像导出产物（体积大，不入库）
+*.tar
+*.tar.gz
+
+# 运行/测试产物
+screenshot.png
+
+# Python 缓存
+__pycache__/
+*.pyc
