@@ -7,6 +7,7 @@
 - 🖥️ **完整桌面环境**：Xvfb 虚拟显示 + XFCE4 桌面，预装中文字体（文泉驿 / Noto CJK / Emoji）
 - 🌐 **noVNC 网页桌面**：无需安装客户端，浏览器直接访问，支持 URL 传参免弹窗直连
 - 🎭 **Playwright CDP 接入**：Chromium 常驻运行并开放调试端口，Nginx 反向代理 + URL Key 鉴权
+- 🤖 **Playwright MCP**：官方 @playwright/mcp 以 streamable HTTP 发布（8931 端口），共享浏览器登录态，与 CDP 同一套 Key 鉴权
 - 🔄 **服务自愈**：所有服务由 supervisord 托管，`autorestart=true`，进程退出后自动拉起
 - 🔧 **envd 平台服务**：静态编译二进制，随容器启动，端口 49983
 
@@ -39,6 +40,7 @@ docker run -d \
   -p 5900:5900 \
   -p 6080:6080 \
   -p 9222:9222 \
+  -p 8931:8931 \
   -p 49983:49983 \
   -e SCREEN_WIDTH=1920 \
   -e SCREEN_HEIGHT=1080 \
@@ -75,6 +77,7 @@ docker rm -f debian-xfce-playwright     # 删除容器
 | VNC 客户端 | `localhost:5900` | 传统 VNC 客户端，密码同上 |
 | Playwright CDP（方式 A，推荐） | `http://localhost:9222/mysecretkey` | URL 路径携带密钥 |
 | Playwright CDP（方式 B） | `http://localhost:9222/json/version?key=mysecretkey` | Query 参数携带密钥，适用于直接访问 CDP HTTP 端点 |
+| Playwright MCP | `http://localhost:8931/mysecretkey/mcp` | 官方 MCP server，streamable HTTP，同一密钥 |
 | envd | `localhost:49983` | 平台服务端口 |
 
 > ⚠️ `mysecretkey` 为默认密钥，生产环境务必通过 `ACCESS_KEY` 修改。
@@ -147,6 +150,46 @@ with sync_playwright() as p:
 > - Playwright 连接请使用**方式 A**；方式 B（`?key=`）适用于 `curl` 等直接访问 CDP HTTP 端点的场景
 > - Key 错误或缺失时 Nginx 返回 `403 Forbidden`，连接将失败
 
+## 通过 MCP 操控浏览器（streamable HTTP）
+
+镜像内置官方 [`@playwright/mcp`](https://github.com/microsoft/playwright-mcp)，以 **streamable HTTP** 对外发布，与 CDP 共用同一套 URL Key 鉴权（已实测：initialize / tools/list / browser_navigate 全流程）。
+
+MCP 通过 `--cdp-endpoint` 接管容器内桌面 Chromium，并启用 `--shared-browser-context`：**所有客户端共享同一浏览器上下文**（Cookie、登录态、标签页），操作过程可通过 noVNC 实时观察。
+
+### MCP 端点
+
+```
+http://localhost:8931/mysecretkey/mcp        # 方式 A：路径带 Key（推荐）
+http://localhost:8931/mcp?key=mysecretkey    # 方式 B：Query 带 Key
+```
+
+### 客户端配置
+
+通用 MCP 客户端配置（将 `mysecretkey` 替换为你的 `ACCESS_KEY`）：
+
+```json
+{
+  "mcpServers": {
+    "playwright": {
+      "url": "http://localhost:8931/mysecretkey/mcp"
+    }
+  }
+}
+```
+
+Claude Code 一行添加：
+
+```bash
+claude mcp add --transport http playwright http://localhost:8931/mysecretkey/mcp
+```
+
+默认开启官方 **core 工具集**（`browser_navigate`、`browser_click`、`browser_type`、`browser_snapshot`、`browser_take_screenshot` 等 25 个工具）。
+
+调用链路：`MCP 客户端 → Nginx(8931，Key 鉴权) → playwright-mcp(8932) → CDP(9223) → Chromium`
+
+> - 多个客户端共享同一浏览器状态，同时操作时可能互相影响标签页，建议错峰使用
+> - Key 错误或缺失返回 `403 Forbidden`
+
 ## 环境变量配置
 
 在 `docker-compose.yml` 的 `environment` 中覆盖：
@@ -161,6 +204,7 @@ with sync_playwright() as p:
 | `VNC_PORT` | `5900` | x11vnc 端口 |
 | `NOVNC_PORT` | `6080` | noVNC Web 端口 |
 | `CDP_PORT` | `9222` | 对外 CDP 代理端口（Nginx） |
+| `MCP_PORT` | `8931` | 对外 MCP 代理端口（Nginx，streamable HTTP） |
 | `TZ` | `Asia/Shanghai` | 时区 |
 
 修改端口后需同步调整 `docker-compose.yml` 中的 `ports` 映射。envd 的端口（49983）目前定义在 `supervisord.conf` 的启动命令中。
@@ -189,7 +233,8 @@ with sync_playwright() as p:
 | x11vnc | 30 | VNC 服务 |
 | novnc | 40 | Web 端 VNC（websockify） |
 | chromium | 50 | 常驻浏览器，CDP 监听 `127.0.0.1:9223` |
-| cdp-auth-proxy | 60 | Nginx，`9222` → `127.0.0.1:9223`，URL Key 鉴权 |
+| playwright-mcp | 55 | 官方 @playwright/mcp，CDP 接管 Chromium，监听 `127.0.0.1:8932`，共享浏览器上下文 |
+| cdp-auth-proxy | 60 | Nginx，CDP `9222`→`9223`、MCP `8931`→`8932`，URL Key 鉴权 |
 
 CDP 鉴权的两种 URL 形式（由 `entrypoint.sh` 动态生成 Nginx 配置，已实测验证）：
 
@@ -221,7 +266,7 @@ docker compose up -d
 ## 安全建议
 
 1. **必须修改默认密钥** `mysecretkey`，尤其是端口对公网暴露时
-2. CDP 端口具备完整浏览器控制能力，建议仅对可信网络开放，或置于内网/VPN 之后
+2. CDP 与 MCP 端口均具备完整浏览器控制能力，建议仅对可信网络开放，或置于内网/VPN 之后
 3. Chromium 真实调试端口 `9223` 仅绑定 `127.0.0.1`，外部只能经过带鉴权的 Nginx 代理访问
 4. envd 的 49983 端口若无外部调用需求，可移除 compose 中的端口映射，仅保留容器网络内访问
 5. URL 中的 Key/密码会留存在浏览器历史与各类访问日志中，注意日志脱敏，分享截图时留意地址栏

@@ -8,6 +8,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     VNC_PORT=5900 \
     NOVNC_PORT=6080 \
     CDP_PORT=9222 \
+    MCP_PORT=8931 \
     ACCESS_KEY=mysecretkey \
     LANG=zh_CN.UTF-8 \
     LC_ALL=zh_CN.UTF-8 \
@@ -29,6 +30,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     net-tools \
     nginx \
     supervisor \
+    # Node.js 20+ 运行时与 npm（Playwright MCP 依赖）
+    nodejs \
+    npm \
     # XFCE4 桌面环境与虚拟显示
     xfce4 \
     xfce4-goodies \
@@ -79,7 +83,10 @@ RUN chmod +x /entrypoint.sh
 # 4. 拷贝 envd 二进制（由 supervisord 托管，见 supervisord.conf 的 [program:envd]）
 COPY --chmod=755 envd /usr/local/bin/envd
 
-# 暴露端口：5900 (VNC), 6080 (noVNC Web), 9222 (Playwright CDP 远程调试), 49983 (envd)
-EXPOSE 5900 6080 9222 49983
+# 5. 安装官方 Playwright MCP（通过 CDP 接管容器内 Chromium，由 Nginx 鉴权代理对外发布）
+RUN npm install -g @playwright/mcp@latest && npm cache clean --force
+
+# 暴露端口：5900 (VNC), 6080 (noVNC Web), 9222 (Playwright CDP), 8931 (Playwright MCP), 49983 (envd)
+EXPOSE 5900 6080 9222 8931 49983
 
 ENTRYPOINT ["/entrypoint.sh"]

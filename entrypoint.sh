@@ -15,10 +15,10 @@ KEY="${ACCESS_KEY:-${VNC_PASSWORD:-mysecretkey}}"
 mkdir -p /root/.vnc
 x11vnc -storepasswd "${KEY}" /root/.vnc/passwd
 
-# 2. 生成 Nginx CDP 鉴权与 WebSocket 反向代理配置
+# 2. 生成 Nginx 鉴权反向代理配置（CDP WebSocket + Playwright MCP streamable HTTP）
 # 支持两种 URL 免弹窗传参方式：
-#   方式 A (路径带 Key，推荐，兼容 HTTP 与 WS): http://localhost:9222/<KEY>
-#   方式 B (Query 参数带 Key): http://localhost:9222/?key=<KEY>
+#   方式 A (路径带 Key，推荐): http://localhost:9222/<KEY> 或 http://localhost:8931/<KEY>/mcp
+#   方式 B (Query 参数带 Key): http://localhost:9222/?key=<KEY> 或 http://localhost:8931/mcp?key=<KEY>
 cat > /etc/nginx/conf.d/cdp.conf <<EOF
 map \$http_upgrade \$connection_upgrade {
     default upgrade;
@@ -67,6 +67,44 @@ server {
         sub_filter '127.0.0.1:9223/' '\$http_host/${KEY}/';
     }
 }
+
+server {
+    listen ${MCP_PORT};
+    server_name _;
+
+    # 方式 A：URL 路径携带密钥 /<KEY>/mcp（Playwright MCP，streamable HTTP）
+    location ~ ^/${KEY}(/.*)?\$ {
+        set \$upstream_path \$1;
+        if (\$upstream_path = "") {
+            set \$upstream_path "/";
+        }
+        proxy_pass http://127.0.0.1:8932\$upstream_path\$is_args\$args;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        # Host 重写为回环地址，满足 playwright-mcp 默认 allowed-hosts（DNS rebinding）校验
+        proxy_set_header Host 127.0.0.1:8932;
+        # SSE / streamable HTTP 长连接必须关闭代理缓冲，保证事件实时透传
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+    }
+
+    # 方式 B：URL Query 参数携带密钥 ?key=<KEY>
+    location / {
+        if (\$arg_key != "${KEY}") {
+            return 403 "Forbidden: Invalid or missing key";
+        }
+        proxy_pass http://127.0.0.1:8932;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host 127.0.0.1:8932;
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+    }
+}
 EOF
 
 echo "========================================================================="
@@ -74,6 +112,7 @@ echo " Debian XFCE + noVNC + Chromium Container (URL Key Auth Enabled)"
 echo " - noVNC 免弹窗直连 URL : http://localhost:${NOVNC_PORT}/vnc.html?autoconnect=true&password=${KEY}"
 echo " - Playwright CDP URL 1 : http://localhost:${CDP_PORT}/${KEY}"
 echo " - Playwright CDP URL 2 : http://localhost:${CDP_PORT}/?key=${KEY}"
+echo " - Playwright MCP URL   : http://localhost:${MCP_PORT}/${KEY}/mcp"
 echo "========================================================================="
 
 exec /usr/bin/supervisord -c /etc/supervisor/conf.d/supervisord.conf

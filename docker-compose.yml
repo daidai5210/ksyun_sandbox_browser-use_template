@@ -9,6 +9,7 @@ services:
       - "6080:6080"   # noVNC Web 桌面访问端口
       - "5900:5900"   # 传统 VNC 客户端端口
       - "9222:9222"   # Playwright CDP 远程调试操控端口
+      - "8931:8931"   # Playwright MCP（streamable HTTP，URL Key 鉴权）
       - "49983:49983" # envd 服务端口
     environment:
       - SCREEN_WIDTH=1920
