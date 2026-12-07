@@ -69,6 +69,20 @@ docker start debian-xfce-playwright     # 再次启动（配置保留）
 docker rm -f debian-xfce-playwright     # 删除容器
 ```
 
+### 端口说明
+
+| 端口 | 协议 | 用途 | 是否必须开放 |
+|---|---|---|---|
+| 6080 | HTTP/WS | noVNC 网页桌面 | 需要可视化桌面时开放 |
+| 5900 | RFB | 传统 VNC 客户端 | 可选，仅用 noVNC 可不开 |
+| 9222 | HTTP/WS | Playwright CDP 远程操控 | 使用 CDP 时开放 |
+| 8931 | HTTP | Playwright MCP（streamable HTTP） | 使用 MCP 时开放 |
+| 49983 | HTTP | envd 平台服务 | 平台调用时开放 |
+
+- 以上对外端口均带 `ACCESS_KEY` 鉴权；纯 API 场景（仅 MCP）最小化可只开放 `8931`
+- 容器内部端口 `9223`（Chromium CDP）、`8932`（MCP 后端）仅绑定回环，**不要**对外映射
+- 云服务器部署时请同步在安全组/防火墙放行对应端口
+
 ### 访问入口
 
 | 服务 | 地址 | 说明 |
