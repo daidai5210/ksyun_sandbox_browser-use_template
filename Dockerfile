@@ -12,54 +12,45 @@ ENV DEBIAN_FRONTEND=noninteractive \
     ACCESS_KEY=mysecretkey \
     LANG=zh_CN.UTF-8 \
     LC_ALL=zh_CN.UTF-8 \
-    TZ=Asia/Shanghai
+    TZ=Asia/Shanghai \
+    # 防御性配置：禁止 Playwright 相关包在安装时尝试下载内置浏览器，统一复用系统 Chromium
+    PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 
-# 1. 安装开发组件 (build-essential)、XFCE 桌面、Chromium、VNC/noVNC、Nginx 及中文字体
-# 注：Debian 13 (trixie) 完成了 64-bit time_t (t64) 迁移，Playwright/Chromium 依赖库已由 apt 自动解析，仅需显式补充 libasound2t64
+# 1. 安装核心运行环境
+# 说明：以 Openbox 替代 XFCE 全家桶、移除编译工具链以减小体积；
+# Chromium 运行依赖（libnss3/libgbm1/libasound2t64 及 mesa/LLVM 等）均由 apt 自动解析
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    # 基础编译与开发工具
-    build-essential \
-    git \
+    # 基础系统工具
     curl \
-    wget \
     ca-certificates \
-    gnupg \
     locales \
     tzdata \
     procps \
-    net-tools \
     nginx \
     supervisor \
     # Node.js 20+ 运行时与 npm（Playwright MCP 依赖）
     nodejs \
     npm \
-    # XFCE4 桌面环境与虚拟显示
-    xfce4 \
-    xfce4-goodies \
-    xfce4-terminal \
+    # 虚拟显示与极简窗口管理器（Openbox 替代 XFCE）
     xvfb \
+    openbox \
+    autocutsel \
     dbus-x11 \
-    x11-utils \
     x11-xserver-utils \
-    # VNC 与 noVNC 三大核心组件
+    # VNC 与 noVNC 核心组件
     x11vnc \
     novnc \
     websockify \
-    # Chromium 浏览器与 Playwright 运行时依赖 (Debian 13 Trixie)
+    # Chromium 浏览器与 Selenium 驱动（功能完整保留）
     chromium \
     chromium-driver \
     chromium-sandbox \
-    libnss3 \
-    libatk-bridge2.0-0t64 \
-    libdrm2 \
-    libxkbcommon0 \
-    libgbm1 \
-    libasound2t64 \
-    # 中文字体与 Emoji 字体支持
+    # 字体：与完整桌面版一致（noto-cjk 保证中文全覆盖），另加西文字体
     fonts-wqy-zenhei \
     fonts-wqy-microhei \
     fonts-noto-cjk \
     fonts-noto-color-emoji \
+    fonts-liberation \
     fontconfig \
     && sed -i '/zh_CN.UTF-8/s/^# //g' /etc/locale.gen \
     && sed -i '/en_US.UTF-8/s/^# //g' /etc/locale.gen \
@@ -70,10 +61,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-# 2. 创建 Chromium 用户数据目录并禁用 XFCE 锁屏/屏保
-RUN mkdir -p /root/chromium-profile /var/log/supervisor && \
-    rm -f /etc/xdg/autostart/xfce4-screensaver.desktop \
-          /etc/xdg/autostart/light-locker.desktop
+# 2. 创建运行目录并配置 Openbox：所有窗口无边框并最大化（kiosk 式全屏 Chromium）
+RUN mkdir -p /root/chromium-profile /var/log/supervisor /etc/xdg/openbox && \
+    cat << 'EOF' > /etc/xdg/openbox/rc.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <applications>
+    <application class="*">
+      <decor>no</decor>
+      <maximized>true</maximized>
+    </application>
+  </applications>
+</openbox_config>
+EOF
 
 # 3. 拷贝 Supervisor 配置与启动脚本
 COPY supervisord.conf /etc/supervisor/conf.d/supervisord.conf

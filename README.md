@@ -1,10 +1,10 @@
 # Debian XFCE + noVNC + Chromium 远程浏览器镜像
 
-基于 Debian 13 (trixie) 的一体化远程浏览器环境：容器内运行完整的 XFCE 桌面与 Chromium，可通过浏览器（noVNC）实时观察桌面，同时通过 CDP 调试端口用 Playwright 等工具远程操控浏览器。内置 envd 平台服务，全部由 supervisord 托管，崩溃自动重启。
+基于 Debian 13 (trixie) 的一体化远程浏览器环境：容器内运行 Openbox 极简桌面与无边框全屏 Chromium，可通过浏览器（noVNC）实时观察桌面，同时通过 CDP 调试端口用 Playwright 等工具远程操控浏览器。内置 envd 平台服务，全部由 supervisord 托管，崩溃自动重启。
 
 ## 功能特性
 
-- 🖥️ **完整桌面环境**：Xvfb 虚拟显示 + XFCE4 桌面，预装中文字体（文泉驿 / Noto CJK / Emoji）
+- 🖥️ **轻量桌面环境**：Xvfb 虚拟显示 + Openbox 窗口管理器（无边框全屏 Chromium），预装中文字体（文泉驿 / Noto CJK / Emoji，中文全覆盖）
 - 🌐 **noVNC 网页桌面**：无需安装客户端，浏览器直接访问，支持 URL 传参免弹窗直连
 - 🎭 **Playwright CDP 接入**：Chromium 常驻运行并开放调试端口，Nginx 反向代理 + URL Key 鉴权
 - 🤖 **Playwright MCP**：官方 @playwright/mcp 以 streamable HTTP 发布（8931 端口），共享浏览器登录态，与 CDP 同一套 Key 鉴权
@@ -243,7 +243,8 @@ claude mcp add --transport http playwright http://localhost:8931/mysecretkey/mcp
 |---|---|---|
 | envd | 5 | `/usr/local/bin/envd -port 49983 -isnotfc`，平台服务 |
 | xvfb | 10 | 虚拟显示 `:99` |
-| xfce4 | 20 | 桌面环境 |
+| openbox | 20 | 极简窗口管理器（替代 XFCE，窗口无边框最大化） |
+| autocutsel | 25 | X11 PRIMARY/CLIPBOARD 剪贴板桥接（保障 VNC 复制粘贴） |
 | x11vnc | 30 | VNC 服务 |
 | novnc | 40 | Web 端 VNC（websockify） |
 | chromium | 50 | 常驻浏览器，CDP 监听 `127.0.0.1:9223` |
@@ -298,6 +299,9 @@ Chromium 用户数据目录为容器内 `/root/chromium-profile`，容器重建�
 volumes:
   - chromium-profile:/root/chromium-profile
 ```
+
+**Q: 桌面没有任务栏/开始菜单？**
+为减小镜像体积，桌面采用 Openbox 极简窗口管理器而非完整 XFCE：noVNC 中看到的是无边框全屏 Chromium，无任务栏与桌面终端，属预期形态。容器内操作请使用 `docker exec -it debian-xfce-playwright bash`。浏览器的显示、CDP、MCP、剪贴板等功能与完整桌面版一致。
 
 **Q: 如何修改分辨率？**
 修改 `SCREEN_WIDTH` / `SCREEN_HEIGHT` 环境变量并重建容器，noVNC 页面会自动适配。
