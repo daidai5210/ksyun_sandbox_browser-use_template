@@ -1,7 +1,8 @@
 /**
- * websockify.js — Node.js 替代 Python websockify
- *   1. 静态文件服务：从 /usr/share/novnc/ 提供 noVNC 页面
- *   2. WebSocket → TigerVNC 转发（带背压限流 + 心跳保活）
+ * websockify.js — noVNC 静态文件 + WebSocket 转发（无 Nginx）
+ *   1. 静态页: /usr/share/novnc (vnc.html 等)
+ *   2. WebSocket -> TigerVNC(127.0.0.1:5900)，带背压限流 + 心跳
+ *   直接监听 0.0.0.0:6080
  */
 const net = require('net');
 const http = require('http');
@@ -28,33 +29,25 @@ const MIME = {
   '.woff2': 'font/woff2',
 };
 
-// HTTP static file server (handles / and /vnc.html etc)
 const httpServer = http.createServer((req, res) => {
-  let url = req.url.split('?')[0];
+  let url = (req.url || '/').split('?')[0];
   if (url === '/') url = '/index.html';
   const filePath = path.join(NOVNC_ROOT, url);
-  // prevent path traversal
-  if (!filePath.startsWith(NOVNC_ROOT)) {
-    res.writeHead(403);
-    return res.end('Forbidden');
-  }
+  if (!filePath.startsWith(NOVNC_ROOT)) { res.writeHead(403); return res.end('Forbidden'); }
   fs.readFile(filePath, (err, data) => {
     if (err) {
-      // fallback to vnc.html for SPA routing
-      fs.readFile(path.join(NOVNC_ROOT, 'vnc.html'), (err2, data2) => {
-        if (err2) { res.writeHead(404); return res.end('Not Found'); }
+      fs.readFile(path.join(NOVNC_ROOT, 'vnc.html'), (e2, d2) => {
+        if (e2) { res.writeHead(404); return res.end('Not Found'); }
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(data2);
+        res.end(d2);
       });
       return;
     }
-    const ext = path.extname(filePath);
-    res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(filePath)] || 'application/octet-stream' });
     res.end(data);
   });
 });
 
-// WebSocket server on the same HTTP server (upgrade handler)
 const wss = new WebSocketServer({
   server: httpServer,
   handleProtocols: (protocols) => (protocols.has('binary') ? 'binary' : false),
@@ -99,7 +92,6 @@ wss.on('connection', (ws) => {
   ws.on('error', cleanup);
 });
 
-// heartbeat
 const heartbeat = setInterval(() => {
   wss.clients.forEach((ws) => {
     if (!ws.isAlive) return ws.terminate();
@@ -110,5 +102,5 @@ const heartbeat = setInterval(() => {
 wss.on('close', () => clearInterval(heartbeat));
 
 httpServer.listen(WS_PORT, '0.0.0.0', () => {
-  console.log(`[websockify] http://0.0.0.0:${WS_PORT} -> noVNC static + VNC ws://${VNC_HOST}:${VNC_PORT}`);
+  console.log(`[websockify] http://0.0.0.0:${WS_PORT} (noVNC static + VNC ws -> ${VNC_HOST}:${VNC_PORT})`);
 });

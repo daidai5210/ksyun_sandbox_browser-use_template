@@ -1,12 +1,12 @@
 # ============================================================================
-# Stage 1: Builder（拉取 Node.js、Playwright MCP、ws、静态 noVNC）
+# 多阶段构建：无 Nginx、无 supervisord 的极简浏览器沙箱
+# 直连端口: 6080 noVNC / 9222 CDP / 8931 MCP / 49983 envd
 # ============================================================================
 FROM debian:trixie-slim AS builder
 
 ENV DEBIAN_FRONTEND=noninteractive
 ARG NODE_VERSION=20.19.2
 ARG PLAYWRIGHT_MCP_VERSION=0.0.28
-ARG NOVNC_VERSION=1.5.0
 
 RUN sed -i 's|http://deb.debian.org/debian|http://mirrors.aliyun.com/debian|g' /etc/apt/sources.list.d/debian.sources \
     && sed -i 's|http://security.debian.org/debian-security|http://mirrors.aliyun.com/debian-security|g' /etc/apt/sources.list.d/debian.sources \
@@ -27,14 +27,17 @@ RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" ws \
     && find /usr/local/lib/node_modules -type f \( -name "*.d.ts" -o -name "*.map" -o -name "*.md" -o -name "LICENSE*" \) -delete \
     && find /usr/local/lib/node_modules -type d \( -name "test" -o -name "tests" -o -name "docs" \) -exec rm -rf {} + 2>/dev/null || true
 
-RUN mkdir -p /opt/novnc \
-    && curl -fsSL "https://github.com/novnc/noVNC/archive/refs/tags/v${NOVNC_VERSION}.tar.gz" \
-    | tar -xz -C /opt/novnc --strip-components=1 \
+# 纯静态 noVNC（apt-get download 不引入 Python3）
+RUN sed -i 's|http://deb.debian.org/debian|http://mirrors.aliyun.com/debian|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
+    && mkdir -p /tmp/novnc-deb /opt/novnc \
+    && cd /tmp/novnc-deb \
+    && apt-get download novnc \
+    && dpkg-deb -x ./*.deb /tmp/novnc-deb \
+    && cp -a /tmp/novnc-deb/usr/share/novnc/. /opt/novnc/ \
     && ln -sf /opt/novnc/vnc.html /opt/novnc/index.html \
-    && rm -rf /opt/novnc/tests /opt/novnc/docs /opt/novnc/snap
+    && rm -rf /tmp/novnc-deb /var/lib/apt/lists/*
 
-# ============================================================================
-# Stage 2: Runtime（supervisord 管理所有进程，含 envd 常驻服务）
 # ============================================================================
 FROM debian:trixie-slim
 
@@ -47,6 +50,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     NOVNC_PORT=6080 \
     CDP_PORT=9222 \
     MCP_PORT=8931 \
+    ACCESS_KEY=mysecretkey \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
     TZ=Asia/Shanghai \
@@ -56,7 +60,7 @@ RUN sed -i 's|http://deb.debian.org/debian|http://mirrors.aliyun.com/debian|g' /
     && sed -i 's|http://security.debian.org/debian-security|http://mirrors.aliyun.com/debian-security|g' /etc/apt/sources.list.d/debian.sources \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
-        tini supervisor \
+        tini \
         ca-certificates tzdata \
         tigervnc-standalone-server tigervnc-tools \
         chromium \
@@ -64,10 +68,8 @@ RUN sed -i 's|http://deb.debian.org/debian|http://mirrors.aliyun.com/debian|g' /
         fonts-wqy-microhei fontconfig \
     && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone \
     && fc-cache -fv \
-    && mkdir -p /root/chromium-profile /run/dbus /var/log/supervisor \
-    && find /usr/lib/chromium/locales -type f \
-        ! -name 'zh-CN.pak' ! -name 'en-US.pak' \
-        -delete 2>/dev/null || true \
+    && mkdir -p /root/chromium-profile /run/dbus \
+    && find /usr/lib/chromium/locales -type f ! -name 'zh-CN.pak' ! -name 'en-US.pak' -delete 2>/dev/null || true \
     && rm -rf /usr/share/doc/* /usr/share/man/* /usr/share/info/* \
         /usr/share/icons/* /usr/share/themes/* \
         /var/cache/apt/* /var/lib/apt/lists/* \
@@ -83,8 +85,6 @@ COPY --from=builder /opt/novnc /usr/share/novnc
 COPY websockify.js /usr/local/bin/websockify.js
 COPY cdp-auth.js /usr/local/bin/cdp-auth.js
 COPY mcp-auth.js /usr/local/bin/mcp-auth.js
-COPY start-chromium.sh /usr/local/bin/start-chromium.sh
-COPY supervisord.conf /etc/supervisor/conf.d/supervisord.conf
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 COPY envd /usr/local/bin/envd

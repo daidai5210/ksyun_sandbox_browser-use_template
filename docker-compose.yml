@@ -7,10 +7,7 @@ services:
     container_name: browser-sandbox
     shm_size: '2gb'
     ports:
-      - "6080:6080"
-      - "9222:9222"
-      - "8931:8931"
-      - "49983:49983"
+      - "8000:8000"
     environment:
       - ACCESS_KEY=49e0b7a26db3bce307c086149fcec96e
     restart: unless-stopped
