@@ -1,0 +1,16 @@
+# MicroVM 精简版 compose — 本地验证用
+services:
+  browser-sandbox:
+    build:
+      context: .
+      dockerfile: Dockerfile.minimal
+    container_name: browser-sandbox-minimal
+    shm_size: '2gb'
+    ports:
+      - "8000:8000"
+    environment:
+      - SCREEN_WIDTH=1920
+      - SCREEN_HEIGHT=1080
+      - SCREEN_DEPTH=24
+      - ACCESS_KEY=49e0b7a26db3bce307c086149fcec96e
+    restart: unless-stopped
