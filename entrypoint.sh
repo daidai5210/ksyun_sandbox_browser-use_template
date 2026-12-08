@@ -8,10 +8,21 @@
 export NODE_PATH=/usr/local/lib/node_modules
 export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
+# ---- AgentKit MicroVM 不继承 Dockerfile ENV，全部给默认值兜底 ----
+export DISPLAY="${DISPLAY:-:99}"
+export SCREEN_WIDTH="${SCREEN_WIDTH:-1920}"
+export SCREEN_HEIGHT="${SCREEN_HEIGHT:-1080}"
+export SCREEN_DEPTH="${SCREEN_DEPTH:-24}"
+export VNC_PORT="${VNC_PORT:-5900}"
+export NOVNC_PORT="${NOVNC_PORT:-6080}"
+export CDP_PORT="${CDP_PORT:-9222}"
+export MCP_PORT="${MCP_PORT:-8931}"
+export TZ="${TZ:-Asia/Shanghai}"
+
 KEY="${ACCESS_KEY:-${VNC_PASSWORD:-mysecretkey}}"
 export ACCESS_KEY="${KEY}"
 
-rm -f /tmp/.X99-lock /tmp/.X11-unix/X99
+rm -f "/tmp/.X${DISPLAY#:}-lock" "/tmp/.X11-unix/X${DISPLAY#:}" /tmp/.X99-lock /tmp/.X11-unix/X99
 mkdir -p /run/dbus /root/chromium-profile
 dbus-uuidgen > /var/lib/dbus/machine-id 2>/dev/null
 
@@ -28,13 +39,21 @@ echo "========================================================================="
 ENVD_PID=$!
 echo "[entrypoint] envd started pid=$ENVD_PID"
 
-# ---- 1. TigerVNC（虚拟 X Server + VNC）----
-Xvnc "${DISPLAY}" \
-    -geometry "${SCREEN_WIDTH}x${SCREEN_HEIGHT}" \
-    -depth "${SCREEN_DEPTH}" \
-    -rfbport "${VNC_PORT}" \
-    -localhost -SecurityTypes None -AlwaysShared \
-    -AcceptPointerEvents -AcceptKeyEvents &
+# ---- 1. TigerVNC（崩溃自动拉起，每次启动前清理残留锁）----
+run_xvnc() {
+    while true; do
+        rm -f "/tmp/.X${DISPLAY#:}-lock" "/tmp/.X11-unix/X${DISPLAY#:}" 2>/dev/null
+        Xvnc "${DISPLAY}" \
+            -geometry "${SCREEN_WIDTH}x${SCREEN_HEIGHT}" \
+            -depth "${SCREEN_DEPTH}" \
+            -rfbport "${VNC_PORT}" \
+            -localhost -SecurityTypes None -AlwaysShared \
+            -AcceptPointerEvents -AcceptKeyEvents || true
+        echo "[entrypoint] Xvnc exited, restart in 1s"
+        sleep 1
+    done
+}
+run_xvnc &
 
 for _ in $(seq 1 50); do
     [ -S "/tmp/.X11-unix/X${DISPLAY#:}" ] && break
