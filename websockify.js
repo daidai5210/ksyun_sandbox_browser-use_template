@@ -30,9 +30,20 @@ const MIME = {
 };
 
 const httpServer = http.createServer((req, res) => {
-  let url = (req.url || '/').split('?')[0];
-  if (url === '/') url = '/index.html';
-  const filePath = path.join(NOVNC_ROOT, url);
+  const rawUrl = req.url || '/';
+  const qIdx = rawUrl.indexOf('?');
+  const url = (qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl) || '/';
+  const query = qIdx >= 0 ? rawUrl.slice(qIdx + 1) : '';
+
+  // ---- noVNC 自动连接：访问 / 或 /vnc.html 时自动补 autoconnect=true ----
+  const isVncPage = (url === '/' || url === '/index.html' || url === '/vnc.html');
+  if (isVncPage && !query.includes('autoconnect=true')) {
+    const target = (url === '/' ? '/vnc.html' : url) + '?' + (query ? query + '&' : '') + 'autoconnect=true';
+    res.writeHead(302, { 'Location': target });
+    return res.end();
+  }
+
+  let filePath = path.join(NOVNC_ROOT, url === '/' ? '/vnc.html' : url);
   if (!filePath.startsWith(NOVNC_ROOT)) { res.writeHead(403); return res.end('Forbidden'); }
   fs.readFile(filePath, (err, data) => {
     if (err) {
