@@ -7,7 +7,10 @@ services:
     container_name: browser-sandbox
     shm_size: '2gb'
     ports:
-      - "8000:8000"
+      - "6080:6080"   # noVNC Web 桌面
+      - "9222:9222"   # Chrome CDP
+      - "8931:8931"   # Playwright MCP
+      - "49983:49983" # envd 平台服务
     environment:
-      - ACCESS_KEY=49e0b7a26db3bce307c086149fcec96e
+      - ACCESS_KEY=${ACCESS_KEY:-mysecretkey}
     restart: unless-stopped
