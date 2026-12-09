@@ -4,6 +4,12 @@ set -e
 # 清理可能残留的 X11 锁文件，防止容器重启失败
 rm -f /tmp/.X99-lock /tmp/.X11-unix/X99
 
+# 清理上一次会话残留的 D-Bus 状态，防止 XFCE 启动时读到失效的总线地址
+# （容器 stop/start 后可写层保留旧 socket 与 session-bus 记录，会导致 settings server 弹窗）
+unset DBUS_SESSION_BUS_ADDRESS
+rm -rf /root/.dbus/session-bus
+rm -f /tmp/dbus-*
+
 # 确保 D-Bus 运行目录存在
 mkdir -p /run/dbus
 dbus-uuidgen > /var/lib/dbus/machine-id 2>/dev/null || true

@@ -80,8 +80,9 @@ COPY supervisord.conf /etc/supervisor/conf.d/supervisord.conf
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
-# 4. 拷贝 envd 二进制（由 supervisord 托管，见 supervisord.conf 的 [program:envd]）
+# 4. 拷贝 envd 二进制与 XFCE 会话启动包装脚本（均由 supervisord 托管）
 COPY --chmod=755 envd /usr/local/bin/envd
+COPY --chmod=755 start-xfce-session.sh /usr/local/bin/start-xfce-session.sh
 
 # 5. 安装官方 Playwright MCP（通过 CDP 接管容器内 Chromium，由 Nginx 鉴权代理对外发布）
 RUN npm install -g @playwright/mcp@latest && npm cache clean --force
