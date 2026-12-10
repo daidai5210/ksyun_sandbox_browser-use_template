@@ -12,6 +12,8 @@ services:
       - "8931:8931"   # Playwright MCP
       - "49983:49983" # envd 平台服务
     environment:
-      - ACCESS_KEY=${ACCESS_KEY:-mysecretkey}
+      # 不设默认值：未配置时 entrypoint 生成一次性随机 Key（重启即变，仅适合临时测试）
+      - ACCESS_KEY=${ACCESS_KEY:?请先 export ACCESS_KEY=<强随机密钥>}
+      # 本地直连 http 场景 WS 地址重写为 ws://；AgentKit HTTPS 网关下不设（默认 wss）
       - CDP_WS_PROTO=${CDP_WS_PROTO:-ws}
     restart: unless-stopped
