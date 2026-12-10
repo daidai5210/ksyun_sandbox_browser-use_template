@@ -1,6 +1,20 @@
 # ============================================================================
-# 多阶段构建：无 Nginx、无 supervisord 的极简浏览器沙箱
+# 多阶段构建：无 Nginx、无 supervisord 的极简浏览器沙箱 —— 极限瘦身版
 # 直连端口: 6080 noVNC / 9222 CDP / 8931 MCP / 49983 envd
+#
+# 相对 slim 版追加三类极限清理（全部合入安装 RUN 同一层，避免层残留）：
+#   1. mesa/LLVM/Z3 软件渲染栈 ~191MB
+#      libgbm.so.1 / libGL.so.1 均为 libglvnd 薄壳，对 mesa 仅 dlopen 软依赖、
+#      无硬 NEEDED；--disable-gpu + Xvnc 软件帧缓冲下不触发 GL 路径，可整体删除。
+#   2. perl 全家 ~54MB
+#      仅被 tigervnc-standalone-server -> libfile-readbackwards-perl 间接依赖，
+#      入口直接 exec Xvnc，不经过 vncserver 包装脚本，可删。
+#   3. Vulkan 验证层等调试件 ~26MB
+#      libVkLayer_khronos_validation.so 为开发期校验层，--disable-gpu 下永不加载。
+# 另在 builder 阶段 strip node 符号表（省 .symtab/.debug_* 约 4.8MB）。
+#
+# 注意：清理必须与 apt-get install 写在同一 RUN，否则被删文件仍留在历史层；
+#      RUN 内不用 # 注释（行续接时会被 shell 注释掉后续命令），改用 : "..." 空操作。
 # ============================================================================
 FROM debian:trixie-slim AS builder
 
@@ -11,17 +25,20 @@ ARG PLAYWRIGHT_MCP_VERSION=0.0.86
 RUN sed -i 's|http://deb.debian.org/debian|http://mirrors.aliyun.com/debian|g' /etc/apt/sources.list.d/debian.sources \
     && sed -i 's|http://security.debian.org/debian-security|http://mirrors.aliyun.com/debian-security|g' /etc/apt/sources.list.d/debian.sources \
     && apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
+    && apt-get install -y --no-install-recommends ca-certificates curl xz-utils binutils \
     && rm -rf /var/lib/apt/lists/*
 
+# Node：只解出运行时需要的路径，并立即 strip 符号表
 RUN curl -fsSL "https://npmmirror.com/mirrors/node/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" -o /tmp/node.tar.xz \
     && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 \
         "node-v${NODE_VERSION}-linux-x64/bin/node" \
         "node-v${NODE_VERSION}-linux-x64/bin/npm" \
         "node-v${NODE_VERSION}-linux-x64/lib/node_modules/npm" \
     && rm /tmp/node.tar.xz \
+    && strip --strip-unneeded /usr/local/bin/node \
     && npm config set registry https://registry.npmmirror.com
 
+# Playwright MCP + ws，并清理非运行时文件
 RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" ws \
     && npm cache clean --force \
     && find /usr/local/lib/node_modules -type f \( -name "*.d.ts" -o -name "*.map" -o -name "*.md" -o -name "LICENSE*" \) -delete \
@@ -56,6 +73,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     TZ=Asia/Shanghai \
     NODE_PATH=/usr/local/lib/node_modules
 
+# ---- 安装 + 极限清理：必须同一 RUN，否则删除无效（层残留）----
 RUN sed -i 's|http://deb.debian.org/debian|http://mirrors.aliyun.com/debian|g' /etc/apt/sources.list.d/debian.sources \
     && sed -i 's|http://security.debian.org/debian-security|http://mirrors.aliyun.com/debian-security|g' /etc/apt/sources.list.d/debian.sources \
     && apt-get update \
@@ -69,13 +87,38 @@ RUN sed -i 's|http://deb.debian.org/debian|http://mirrors.aliyun.com/debian|g' /
     && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone \
     && fc-cache -fv \
     && mkdir -p /root/chromium-profile /run/dbus \
+    && : "===== 1. mesa/LLVM/Z3 软件渲染栈 (~191MB) =====" \
+    && rm -f /usr/lib/x86_64-linux-gnu/libLLVM.so* \
+             /usr/lib/x86_64-linux-gnu/libLLVM-*.so* \
+             /usr/lib/x86_64-linux-gnu/libgallium-*.so* \
+             /usr/lib/x86_64-linux-gnu/libz3.so* \
+    && rm -rf /usr/lib/x86_64-linux-gnu/dri \
+    && : "===== 2. perl 全家 (~54MB) =====" \
+    && rm -rf /usr/share/perl /usr/share/perl5 /etc/perl \
+              /usr/lib/x86_64-linux-gnu/perl \
+              /usr/lib/x86_64-linux-gnu/perl-base \
+    && rm -f /usr/bin/perl* /usr/lib/x86_64-linux-gnu/libperl.so* \
+    && : "===== 3. Vulkan 验证层 / 崩溃上报 (~26MB) =====" \
+    && rm -f /usr/lib/chromium/libVkLayer_khronos_validation.so \
+             /usr/lib/chromium/libVkICD_mock_icd.so \
+             /usr/lib/chromium/chrome_crashpad_handler \
+    && : "===== 4. 包管理与 systemd 守护进程残留（保留 libsystemd.so.0）=====" \
+    && rm -rf /var/lib/dpkg /var/lib/apt /var/cache/apt /var/cache/debconf \
+              /usr/share/mime /usr/share/gtk-3.0 \
+              /usr/lib/systemd /lib/systemd /etc/systemd \
+              /usr/lib/x86_64-linux-gnu/systemd \
+    && rm -f /usr/bin/systemd-* \
+    && : "===== 5. 文档 / 主题 / locale 白名单 =====" \
     && find /usr/lib/chromium/locales -type f ! -name 'zh-CN.pak' ! -name 'en-US.pak' -delete 2>/dev/null || true \
     && rm -rf /usr/share/doc/* /usr/share/man/* /usr/share/info/* \
         /usr/share/icons/* /usr/share/themes/* \
-        /var/cache/apt/* /var/lib/apt/lists/* \
     && find /usr/share/locale -mindepth 1 -maxdepth 1 \
         ! -name 'en*' ! -name 'zh*' ! -name 'locale.alias' \
-        -exec rm -rf {} + 2>/dev/null || true
+        -exec rm -rf {} + 2>/dev/null || true \
+    && : "===== 体积自检 =====" \
+    && echo "SLIM REPORT:" \
+    && du -sh /usr/lib/chromium /usr/lib/x86_64-linux-gnu /usr/local /usr/share 2>/dev/null \
+    && du -sh / 2>/dev/null | tail -1
 
 COPY --from=builder /usr/local/bin/node /usr/local/bin/node
 COPY --from=builder /usr/local/lib/node_modules/@playwright /usr/local/lib/node_modules/@playwright
