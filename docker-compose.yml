@@ -1,0 +1,17 @@
+services:
+  browser-sandbox:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: browser-sandbox-slim:latest
+    container_name: browser-sandbox
+    shm_size: '2gb'
+    ports:
+      - "6080:6080"   # noVNC Web 桌面
+      - "9222:9222"   # Chrome CDP
+      - "8931:8931"   # Playwright MCP
+      - "49983:49983" # envd 平台服务
+    environment:
+      - ACCESS_KEY=${ACCESS_KEY:-mysecretkey}
+      - CDP_WS_PROTO=${CDP_WS_PROTO:-ws}
+    restart: unless-stopped
