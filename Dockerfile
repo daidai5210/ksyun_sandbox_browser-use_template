@@ -9,8 +9,9 @@
 #   2. perl 全家 ~54MB
 #      仅被 tigervnc-standalone-server -> libfile-readbackwards-perl 间接依赖，
 #      入口直接 exec Xvnc，不经过 vncserver 包装脚本，可删。
-#   3. Vulkan 验证层等调试件 ~26MB
+#   3. Vulkan 验证层等调试件 ~23MB
 #      libVkLayer_khronos_validation.so 为开发期校验层，--disable-gpu 下永不加载。
+#      （crashpad handler 不可删：分组还原实验证实 stub 会让 Chromium 卡死在启动早期）
 # 另在 builder 阶段 strip node 符号表（省 .symtab/.debug_* 约 4.8MB）。
 #
 # 注意：清理必须与 apt-get install 写在同一 RUN，否则被删文件仍留在历史层；
@@ -108,9 +109,10 @@ RUN printf 'Acquire::http::Timeout "25";\nAcquire::https::Timeout "25";\nAcquire
     && : "===== 3. Vulkan 验证层 (~23MB) =====" \
     && rm -f /usr/lib/chromium/libVkLayer_khronos_validation.so \
              /usr/lib/chromium/libVkICD_mock_icd.so \
-    && : "===== 3b. crashpad 用 stub 顶替（直接删会让 Chromium 启动即 FATAL）=====" \
-    && printf '#!/bin/sh\nsleep infinity\n' > /usr/lib/chromium/chrome_crashpad_handler \
-    && chmod +x /usr/lib/chromium/chrome_crashpad_handler \
+    && : "===== 3b. crashpad handler 必须保留原二进制 =====" \
+    && : "  分组还原实验证实：stub（sleep infinity / exit 0）会让 Chromium 卡在启动早期，" \
+    && : "  DevTools 永不绑定（进程数 4 vs 基线 13）。Chromium 必须 posix_spawn 它并等握手，" \
+    && : "  3.3MB 换 191MB mesa 删除，划算。" \
     && : "===== 3c. Noto CJK 砍 Serif 与 Bold（~73MB），留 Sans-Regular + 文泉驿 =====" \
     && rm -f /usr/share/fonts/opentype/noto/NotoSerifCJK-*.ttc \
              /usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc \
