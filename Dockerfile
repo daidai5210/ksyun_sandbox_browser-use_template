@@ -22,8 +22,11 @@ ENV DEBIAN_FRONTEND=noninteractive
 ARG NODE_VERSION=20.19.2
 ARG PLAYWRIGHT_MCP_VERSION=0.0.86
 
-RUN sed -i 's|http://deb.debian.org/debian|http://mirrors.aliyun.com/debian|g' /etc/apt/sources.list.d/debian.sources \
-    && sed -i 's|http://security.debian.org/debian-security|http://mirrors.aliyun.com/debian-security|g' /etc/apt/sources.list.d/debian.sources \
+# apt 抗弱网：超时 + 重试，避免半开连接把构建挂死
+RUN printf 'Acquire::http::Timeout "25";\nAcquire::https::Timeout "25";\nAcquire::Retries "5";\nAcquire::http::Pipeline-Depth "0";\n' \
+        > /etc/apt/apt.conf.d/99resilient \
+    && sed -i 's|http://deb.debian.org/debian|http://mirrors.tuna.tsinghua.edu.cn/debian|g' /etc/apt/sources.list.d/debian.sources \
+    && sed -i 's|http://security.debian.org/debian-security|http://mirrors.tuna.tsinghua.edu.cn/debian-security|g' /etc/apt/sources.list.d/debian.sources \
     && apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl xz-utils binutils \
     && rm -rf /var/lib/apt/lists/*
@@ -45,7 +48,9 @@ RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" ws \
     && find /usr/local/lib/node_modules -type d \( -name "test" -o -name "tests" -o -name "docs" \) -exec rm -rf {} + 2>/dev/null || true
 
 # 纯静态 noVNC（apt-get download 不引入 Python3）
-RUN sed -i 's|http://deb.debian.org/debian|http://mirrors.aliyun.com/debian|g' /etc/apt/sources.list.d/debian.sources \
+RUN printf 'Acquire::http::Timeout "25";\nAcquire::https::Timeout "25";\nAcquire::Retries "5";\n' \
+        > /etc/apt/apt.conf.d/99resilient \
+    && sed -i 's|http://deb.debian.org/debian|http://mirrors.tuna.tsinghua.edu.cn/debian|g' /etc/apt/sources.list.d/debian.sources \
     && apt-get update \
     && mkdir -p /tmp/novnc-deb /opt/novnc \
     && cd /tmp/novnc-deb \
@@ -74,8 +79,10 @@ ENV DEBIAN_FRONTEND=noninteractive \
     NODE_PATH=/usr/local/lib/node_modules
 
 # ---- 安装 + 极限清理：必须同一 RUN，否则删除无效（层残留）----
-RUN sed -i 's|http://deb.debian.org/debian|http://mirrors.aliyun.com/debian|g' /etc/apt/sources.list.d/debian.sources \
-    && sed -i 's|http://security.debian.org/debian-security|http://mirrors.aliyun.com/debian-security|g' /etc/apt/sources.list.d/debian.sources \
+RUN printf 'Acquire::http::Timeout "25";\nAcquire::https::Timeout "25";\nAcquire::Retries "5";\nAcquire::http::Pipeline-Depth "0";\n' \
+        > /etc/apt/apt.conf.d/99resilient \
+    && sed -i 's|http://deb.debian.org/debian|http://mirrors.tuna.tsinghua.edu.cn/debian|g' /etc/apt/sources.list.d/debian.sources \
+    && sed -i 's|http://security.debian.org/debian-security|http://mirrors.tuna.tsinghua.edu.cn/debian-security|g' /etc/apt/sources.list.d/debian.sources \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
         tini \
@@ -98,10 +105,16 @@ RUN sed -i 's|http://deb.debian.org/debian|http://mirrors.aliyun.com/debian|g' /
               /usr/lib/x86_64-linux-gnu/perl \
               /usr/lib/x86_64-linux-gnu/perl-base \
     && rm -f /usr/bin/perl* /usr/lib/x86_64-linux-gnu/libperl.so* \
-    && : "===== 3. Vulkan 验证层 / 崩溃上报 (~26MB) =====" \
+    && : "===== 3. Vulkan 验证层 (~23MB) =====" \
     && rm -f /usr/lib/chromium/libVkLayer_khronos_validation.so \
              /usr/lib/chromium/libVkICD_mock_icd.so \
-             /usr/lib/chromium/chrome_crashpad_handler \
+    && : "===== 3b. crashpad 用 stub 顶替（直接删会让 Chromium 启动即 FATAL）=====" \
+    && printf '#!/bin/sh\nsleep infinity\n' > /usr/lib/chromium/chrome_crashpad_handler \
+    && chmod +x /usr/lib/chromium/chrome_crashpad_handler \
+    && : "===== 3c. Noto CJK 砍 Serif 与 Bold（~73MB），留 Sans-Regular + 文泉驿 =====" \
+    && rm -f /usr/share/fonts/opentype/noto/NotoSerifCJK-*.ttc \
+             /usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc \
+    && fc-cache -f >/dev/null 2>&1 \
     && : "===== 4. 包管理与 systemd 守护进程残留（保留 libsystemd.so.0）=====" \
     && rm -rf /var/lib/dpkg /var/lib/apt /var/cache/apt /var/cache/debconf \
               /usr/share/mime /usr/share/gtk-3.0 \
