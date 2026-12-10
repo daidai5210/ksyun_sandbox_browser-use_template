@@ -84,16 +84,22 @@ run_chromium &
 # ---- 4. websockify（noVNC 静态页 + WebSocket，直连 6080）----
 while true; do node /usr/local/bin/websockify.js; echo "[entrypoint] websockify exit, restart in 1s"; sleep 1; done &
 
-# ---- 5. CDP 鉴权代理（9222 → 127.0.0.1:9223，URL Key）----
-while true; do node /usr/local/bin/cdp-auth.js; echo "[entrypoint] cdp-auth exit, restart in 1s"; sleep 1; done &
+# ---- 5. CDP 鉴权代理（9222 → 127.0.0.1:9223，URL Key，需重写 WS URL）----
+while true; do \
+    PROXY_LISTEN_PORT="$CDP_PORT" PROXY_TARGET_PORT=9223 PROXY_REWRITE_CDP_WS=1 \
+    node /usr/local/bin/auth-proxy.js; \
+    echo "[entrypoint] cdp-auth exit, restart in 1s"; sleep 1; done &
 
 # ---- 6. Playwright MCP（回环 8932）----
 while true; do node /usr/local/lib/node_modules/@playwright/mcp/cli.js \
     --host 127.0.0.1 --port 8932 --cdp-endpoint "http://127.0.0.1:9223" --shared-browser-context; \
     echo "[entrypoint] mcp exit, restart in 1s"; sleep 1; done &
 
-# ---- 7. MCP 鉴权代理（8931 → 127.0.0.1:8932，URL Key）----
-while true; do node /usr/local/bin/mcp-auth.js; echo "[entrypoint] mcp-auth exit, restart in 1s"; sleep 1; done &
+# ---- 7. MCP 鉴权代理（8931 → 127.0.0.1:8932，URL Key，纯透传）----
+while true; do \
+    PROXY_LISTEN_PORT="$MCP_PORT" PROXY_TARGET_PORT=8932 PROXY_REWRITE_CDP_WS=0 \
+    node /usr/local/bin/auth-proxy.js; \
+    echo "[entrypoint] mcp-auth exit, restart in 1s"; sleep 1; done &
 
 echo "[entrypoint] all background services launched"
 

@@ -140,9 +140,8 @@ COPY --from=builder /usr/local/lib/node_modules/@playwright /usr/local/lib/node_
 COPY --from=builder /usr/local/lib/node_modules/ws /usr/local/lib/node_modules/ws
 COPY --from=builder /opt/novnc /usr/share/novnc
 
+COPY scripts/auth-proxy.js /usr/local/bin/auth-proxy.js
 COPY scripts/websockify.js /usr/local/bin/websockify.js
-COPY scripts/cdp-auth.js /usr/local/bin/cdp-auth.js
-COPY scripts/mcp-auth.js /usr/local/bin/mcp-auth.js
 COPY scripts/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 COPY envd /usr/local/bin/envd
