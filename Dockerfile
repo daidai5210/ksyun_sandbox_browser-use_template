@@ -58,7 +58,7 @@ RUN printf 'Acquire::http::Timeout "25";\nAcquire::https::Timeout "25";\nAcquire
     && apt-get download novnc \
     && dpkg-deb -x ./*.deb /tmp/novnc-deb \
     && cp -a /tmp/novnc-deb/usr/share/novnc/. /opt/novnc/ \
-    && ln -sf /opt/novnc/vnc.html /opt/novnc/index.html \
+    && ln -sf vnc.html /opt/novnc/index.html \
     && rm -rf /tmp/novnc-deb /var/lib/apt/lists/*
 
 # ============================================================================
@@ -73,11 +73,12 @@ ENV DEBIAN_FRONTEND=noninteractive \
     NOVNC_PORT=6080 \
     CDP_PORT=9222 \
     MCP_PORT=8931 \
-    ACCESS_KEY=mysecretkey \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
     TZ=Asia/Shanghai \
     NODE_PATH=/usr/local/lib/node_modules
+# 注意：故意不设 ACCESS_KEY 默认值。镜像内的固定 Key 等于公开，
+#       entrypoint.sh 在未提供时生成一次性随机 Key。
 
 # ---- 安装 + 极限清理：必须同一 RUN，否则删除无效（层残留）----
 RUN printf 'Acquire::http::Timeout "25";\nAcquire::https::Timeout "25";\nAcquire::Retries "5";\nAcquire::http::Pipeline-Depth "0";\n' \
