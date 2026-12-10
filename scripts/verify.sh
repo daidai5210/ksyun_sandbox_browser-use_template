@@ -252,9 +252,9 @@ fi
 echo
 echo "--- 8. 进程存活（扫 /proc，镜像内无 ps）---"
 PROC_LIST=$(docker exec "$NAME" sh -c 'for p in /proc/[0-9]*; do tr "\0" " " < "$p/cmdline" 2>/dev/null; echo; done' 2>/dev/null)
-echo "$PROC_LIST" | grep -oE "(Xvnc|/usr/lib/chromium/chromium|websockify\.js|auth-proxy\.js|cli\.js|envd)" | sort | uniq -c | sed 's/^/  [INFO] /'
-SRV_COUNT=$(echo "$PROC_LIST" | grep -cE "Xvnc|chromium|websockify|auth-proxy|envd")
-[ "$SRV_COUNT" -ge 6 ] && ok "核心进程数=$SRV_COUNT" || bad "核心进程数不足: $SRV_COUNT"
+echo "$PROC_LIST" | grep -oE "(Xvnc|/usr/lib/chromium/chromium|sandbox-proxy\.js|cli\.js|envd)" | sort | uniq -c | sed 's/^/  [INFO] /'
+SRV_COUNT=$(echo "$PROC_LIST" | grep -cE "Xvnc|chromium|sandbox-proxy|envd")
+[ "$SRV_COUNT" -ge 5 ] && ok "核心进程数=$SRV_COUNT" || bad "核心进程数不足: $SRV_COUNT"
 
 echo
 echo "--- 9. 非法 Key 快速失败 ---"

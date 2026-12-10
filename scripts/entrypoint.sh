@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ============================================================================
 # entrypoint.sh — 无 Nginx、无 supervisord
-# 进程: envd(常驻) + Xvnc + Chromium + websockify + 2×auth-proxy + playwright-mcp
+# 进程: envd(常驻) + Xvnc + Chromium + sandbox-proxy(三通道单进程) + playwright-mcp
 # 端口: 6080 noVNC / 9222 CDP / 8931 MCP / 49983 envd
 #
 # 鉴权（唯一方式）：URL 路径首段 = ACCESS_KEY
@@ -104,7 +104,9 @@ run_chromium() {
 }
 run_chromium &
 
-# ---- 4. websockify（noVNC 静态页 + VNC WS，WS 需 /<KEY>/websockify）----
+# ---- 4. 三通道统一入口（单进程：noVNC 6080 + CDP 9222 + MCP 8931）----
+# 合并前是 websockify + 2×auth-proxy 三个 node 进程，各加载一份 85MB 的 node；
+# 合并后只有一份，省内存也省启动时间。
 run_loop() {   # $1=名称，其余为要执行的命令
     local name=$1; shift
     while true; do
@@ -114,19 +116,7 @@ run_loop() {   # $1=名称，其余为要执行的命令
     done
 }
 
-run_loop websockify node /usr/local/bin/websockify.js &
-
-# ---- 5. 鉴权代理（CDP 9222→9223 需重写 WS URL；MCP 8931→8932 纯透传）----
-run_proxy() {  # $1=名称 $2=监听端口 $3=上游端口 $4=是否重写 CDP WS URL
-    while true; do
-        PROXY_LISTEN_PORT="$2" PROXY_TARGET_PORT="$3" PROXY_REWRITE_CDP_WS="$4" \
-            node /usr/local/bin/auth-proxy.js
-        echo "[entrypoint] $1 exited, restart in 1s"
-        sleep 1
-    done
-}
-run_proxy cdp-auth "$CDP_PORT" 9223 1 &
-run_proxy mcp-auth "$MCP_PORT" 8932 0 &
+run_loop sandbox-proxy node /usr/local/bin/sandbox-proxy.js &
 
 # ---- 6. Playwright MCP（回环 8932）----
 run_loop playwright-mcp node /usr/local/lib/node_modules/@playwright/mcp/cli.js \
