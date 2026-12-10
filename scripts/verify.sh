@@ -2,7 +2,7 @@
 # ============================================================================
 # verify.sh —— 镜像瘦身后功能回归验证
 # 用法: ./scripts/verify.sh <image-tag> [ACCESS_KEY]
-# 覆盖: 镜像体积 / 四端口存活 / CDP 鉴权 / MCP 鉴权 / 浏览器真实渲染
+# 覆盖: 镜像体积 / 四端口存活 / CDP 鉴权 / MCP 鉴权 / WS 重写 / 真实渲染 + 中文字形
 # ============================================================================
 set -uo pipefail
 
@@ -21,29 +21,32 @@ echo " 镜像瘦身回归验证  image=$IMAGE"
 echo "========================================================"
 
 echo
-echo "--- 0. 镜像体积 ---"
-docker images "$IMAGE" --format "{{.Repository}}:{{.Tag}}  CONTENT={{.Size}}  DISK={{.Size}}"
+echo "--- 0. 镜像体积（三口径）---"
+docker images "$IMAGE" --format "  DISK(块对齐)={{.Size}}"
 CONTAINER_ID=$(docker create "$IMAGE" 2>/dev/null)
 if [ -n "$CONTAINER_ID" ]; then
   ROOTFS_BYTES=$(docker export "$CONTAINER_ID" 2>/dev/null | wc -c | tr -d ' ')
-  TAR_BYTES=$(docker export "$CONTAINER_ID" 2>/dev/null | gzip -c | wc -c | tr -d ' ')
+  GZ_BYTES=$(docker export "$CONTAINER_ID" 2>/dev/null | gzip -c | wc -c | tr -d ' ')
   docker rm -f "$CONTAINER_ID" >/dev/null 2>&1
-  info "解包 rootfs: $((ROOTFS_BYTES/1024/1024)) MB"
-  info "rootfs+gzip: $((TAR_BYTES/1024/1024)) MB"
+  info "解包 rootfs      : $((ROOTFS_BYTES/1024/1024)) MB"
+  info "rootfs + gzip    : $((GZ_BYTES/1024/1024)) MB"
 fi
+SAVE_BYTES=$(docker save "$IMAGE" 2>/dev/null | gzip -c | wc -c | tr -d ' ')
+info "镜像压缩包(发布) : $((SAVE_BYTES/1024/1024)) MB"
 
 echo
 echo "--- 1. 启动容器 ---"
 docker rm -f "$NAME" >/dev/null 2>&1
 docker run -d --name "$NAME" --shm-size=2gb \
-  -p 16080:6080 -p 19222:9222 -p 18931:8931 -p 149983:49983 \
+  -p 16080:6080 -p 19222:9222 -p 18931:8931 -p 14983:49983 \
   -e ACCESS_KEY="$KEY" \
-  "$IMAGE" >/dev/null 2>&1 || { bad "容器启动失败"; exit 1; }
+  "$IMAGE" >/dev/null || { bad "容器启动失败"; exit 1; }
 ok "容器已启动"
 
 echo
 echo "--- 2. 等待服务就绪 ---"
-for i in $(seq 1 30); do
+CDP_OK=000
+for i in $(seq 1 40); do
   CDP_OK=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:19222/$KEY/json/version" 2>/dev/null)
   [ "$CDP_OK" = "200" ] && break
   sleep 1
@@ -69,8 +72,8 @@ MCP_NOKEY=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:18931/mcp" 
 MCP_KEY=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:18931/$KEY/mcp" 2>/dev/null)
 case "$MCP_KEY" in 200|400|406) ok "MCP 正确 Key 返回 $MCP_KEY" ;; *) bad "MCP 正确 Key 返回 $MCP_KEY" ;; esac
 
-ENVD_CODE=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:149983/" 2>/dev/null)
-info "envd :49983 HTTP $ENVD_CODE"
+ENVD_CODE=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:14983/" 2>/dev/null)
+case "$ENVD_CODE" in 200|404) ok "envd :49983 存活 ($ENVD_CODE)" ;; *) bad "envd :49983 返回 $ENVD_CODE" ;; esac
 
 echo
 echo "--- 4. CDP webSocketDebuggerUrl 重写 ---"
@@ -82,51 +85,96 @@ case "$WS_URL" in
 esac
 
 echo
-echo "--- 5. 浏览器真实渲染（Playwright 走 CDP）---"
-cat > /tmp/slim-render-test.py <<'PYEOF'
-import sys, json
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:
-    print("  [SKIP] 宿主机无 playwright，改用容器内验证")
-    sys.exit(3)
+echo "--- 5. 真实渲染（容器内 node + ws 走 CDP）---"
+# 注意：不能用第二个 chromium --dump-dom，容器内已有实例会永久挂住。
+cat > /tmp/slim-render.js <<'JSEOF'
+const http = require('http');
+const WebSocket = require('ws');
 
-key = sys.argv[1] if len(sys.argv) > 1 else "extreme-slim-key-2026"
-try:
-    with sync_playwright() as p:
-        browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:19222/{key}")
-        ctx = browser.contexts[0] if browser.contexts else browser.new_context()
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        page.goto("data:text/html,<html><body style='background:#1a73e8;color:#fff;font-size:48px;font-family:sans-serif'><h1>SLIM-RENDER-OK</h1><p>中文渲染测试 12345</p></body></html>")
-        page.wait_for_timeout(800)
-        title = page.evaluate("document.body.innerText")
-        shot = page.screenshot(path="/tmp/slim-verify.png")
-        print(f"  [PASS] 页面文本: {title[:40]!r}")
-        print(f"  [PASS] 截图已生成 /tmp/slim-verify.png ({len(shot)} bytes)")
-        sys.exit(0)
-except Exception as e:
-    print(f"  [FAIL] 渲染验证失败: {e}")
-    sys.exit(1)
-PYEOF
+const getJSON = p => new Promise((res, rej) => {
+  http.get('http://127.0.0.1:9223' + p, r => {
+    let d = ''; r.on('data', c => d += c);
+    r.on('end', () => { try { res(JSON.parse(d)); } catch (e) { rej(e); } });
+  }).on('error', rej);
+});
 
-python3 /tmp/slim-render-test.py "$KEY"
-PY_RC=$?
-if [ $PY_RC -eq 3 ]; then
-  info "宿主机无 playwright，使用容器内 Chromium 命令行验证渲染"
-  docker exec "$NAME" chromium --no-sandbox --disable-gpu --disable-dev-shm-usage \
-    --dump-dom "data:text/html,<h1>RENDER-OK</h1>" 2>/dev/null | grep -q "RENDER-OK" \
-    && ok "容器内 Chromium 渲染正常" \
-    || bad "容器内 Chromium 渲染失败"
-elif [ $PY_RC -ne 0 ]; then
-  bad "Playwright 渲染验证失败"
+(async () => {
+  const list = await getJSON('/json/list');
+  const page = list.find(t => t.type === 'page');
+  if (!page) { console.log('FAIL no page target'); process.exit(1); }
+
+  const ws = new WebSocket(page.webSocketDebuggerUrl);
+  let id = 0; const pending = new Map();
+  const send = (method, params = {}) => new Promise((res, rej) => {
+    const i = ++id; pending.set(i, { res, rej });
+    ws.send(JSON.stringify({ id: i, method, params }));
+  });
+  ws.on('message', m => {
+    const msg = JSON.parse(m);
+    if (msg.id && pending.has(msg.id)) {
+      const { res, rej } = pending.get(msg.id); pending.delete(msg.id);
+      msg.error ? rej(new Error(msg.error.message)) : res(msg.result);
+    }
+  });
+  await new Promise((res, rej) => { ws.on('open', res); ws.on('error', rej); });
+
+  await send('Page.enable');
+  await send('Page.navigate', { url: "data:text/html;charset=utf-8,<html><body style='background:%231a73e8;color:%23fff;font-size:48px;font-family:sans-serif'><h1>SLIM-RENDER-OK</h1><p>中文渲染测试 12345</p></body></html>" });
+  await new Promise(r => setTimeout(r, 1500));
+
+  const text = (await send('Runtime.evaluate', {
+    expression: 'document.body.innerText', returnByValue: true })).result.value;
+
+  // 字形检测：画「中」与缺字符 U+FFFF，比对像素量，不同即说明有真实中文字形
+  const glyph = (await send('Runtime.evaluate', {
+    expression: `(() => {
+      const c = document.createElement('canvas'); c.width = 64; c.height = 64;
+      const g = c.getContext('2d');
+      const draw = ch => { g.clearRect(0,0,64,64); g.font = '32px sans-serif'; g.fillStyle = '#000';
+        g.fillText(ch, 8, 44); const d = g.getImageData(0,0,64,64).data; let s = 0;
+        for (let i = 3; i < d.length; i += 4) s += d[i]; return s; };
+      return JSON.stringify({ zhong: draw('中'), tofu: draw('\\uFFFF'), latin: draw('A') });
+    })()`, returnByValue: true })).result.value;
+
+  const shot = await send('Page.captureScreenshot', { format: 'png' });
+  console.log('TEXT ' + JSON.stringify((text || '').slice(0, 60)));
+  console.log('GLYPH ' + glyph);
+  console.log('SHOT ' + Buffer.from(shot.data, 'base64').length);
+  ws.close();
+  process.exit(0);
+})().catch(e => { console.log('FAIL ' + e.message); process.exit(1); });
+JSEOF
+
+docker cp /tmp/slim-render.js "$NAME:/tmp/slim-render.js" >/dev/null 2>&1
+RENDER=$(docker exec "$NAME" timeout 45 node /tmp/slim-render.js 2>&1)
+echo "$RENDER" | sed 's/^/  | /'
+
+if echo "$RENDER" | grep -q "SLIM-RENDER-OK" && echo "$RENDER" | grep -q "中文渲染测试"; then
+  ok "页面导航 + DOM 文本正常"
 else
-  PASS=$((PASS+1))
+  bad "页面渲染失败"
+fi
+
+ZH=$(echo "$RENDER" | grep '^GLYPH' | sed 's/.*"zhong":\([0-9]*\).*/\1/')
+TF=$(echo "$RENDER" | grep '^GLYPH' | sed 's/.*"tofu":\([0-9]*\).*/\1/')
+if [ -n "$ZH" ] && [ -n "$TF" ] && [ "$ZH" -gt 0 ] && [ "$ZH" != "$TF" ]; then
+  ok "中文字形真实渲染（非豆腐块）zhong=$ZH tofu=$TF"
+else
+  bad "中文字形异常 zhong=${ZH:-?} tofu=${TF:-?}"
+fi
+
+SHOT=$(echo "$RENDER" | grep '^SHOT' | awk '{print $2}')
+if [ -n "$SHOT" ] && [ "$SHOT" -gt 5000 ]; then
+  ok "截图已生成 (${SHOT} bytes)"
+else
+  bad "截图异常 (${SHOT:-0} bytes)"
 fi
 
 echo
-echo "--- 6. 进程存活 ---"
-docker exec "$NAME" ps aux 2>/dev/null | grep -E "Xvnc|chromium|node|envd" | grep -v grep | awk '{print "  [INFO] "$11" "$12}' | head -8
-SRV_COUNT=$(docker exec "$NAME" ps aux 2>/dev/null | grep -cE "Xvnc|chromium|websockify|cdp-auth|mcp-auth|envd")
+echo "--- 6. 进程存活（扫 /proc，镜像内无 ps）---"
+PROC_LIST=$(docker exec "$NAME" sh -c 'for p in /proc/[0-9]*; do tr "\0" " " < "$p/cmdline" 2>/dev/null; echo; done' 2>/dev/null)
+echo "$PROC_LIST" | grep -oE "(Xvnc|/usr/lib/chromium/chromium|websockify\.js|cdp-auth\.js|mcp-auth\.js|cli\.js|envd)" | sort | uniq -c | sed 's/^/  [INFO] /'
+SRV_COUNT=$(echo "$PROC_LIST" | grep -cE "Xvnc|chromium|websockify|cdp-auth|mcp-auth|envd")
 [ "$SRV_COUNT" -ge 5 ] && ok "核心进程数=$SRV_COUNT（Xvnc/Chromium/3 代理/envd）" || bad "核心进程数不足: $SRV_COUNT"
 
 echo
