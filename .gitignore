@@ -8,3 +8,6 @@ screenshot.png
 # Python 缓存
 __pycache__/
 *.pyc
+
+# WorkBuddy 工作区记忆（本地会话数据，不入库）
+.workbuddy/
