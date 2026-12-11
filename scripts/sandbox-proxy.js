@@ -356,8 +356,12 @@ function createAuthProxy({ listen, target, rewrite }) {
     const conn = net.createConnection(target, TARGET_HOST, () => {
       const lines = [`${req.method} ${auth.path} HTTP/1.1`];
       for (const [k, v] of Object.entries(req.headers)) {
+        // 跳过原始 Host：公网域名 Host 会被 Chromium 拒绝（500），
+        // 与 HTTP 分支的 host: `${TARGET_HOST}:${target}` 保持一致
+        if (k.toLowerCase() === 'host') continue;
         for (const one of Array.isArray(v) ? v : [v]) lines.push(`${k}: ${one}`);
       }
+      lines.push(`host: ${TARGET_HOST}:${target}`);
       conn.write(`${lines.join('\r\n')}\r\n\r\n`);
       if (head && head.length) conn.write(head);
       socket.pipe(conn);
