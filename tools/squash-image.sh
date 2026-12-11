@@ -7,8 +7,8 @@
 #      摊平后如再用 xz/zstd 压缩 tar，还能进一步到 ~170-190MB（视交付通道）。
 #
 # 用法：
-#   ./scripts/squash-image.sh <源镜像> [输出标签]
-#   例：./scripts/squash-image.sh browser-sandbox-slim:v2 browser-sandbox-slim:v2-squashed
+#   ./tools/squash-image.sh <源镜像> [输出标签]
+#   例：./tools/squash-image.sh browser-sandbox-slim:v2 browser-sandbox-slim:v2-squashed
 #
 # 原理：docker export（导出合并 rootfs）→ docker import（导入为单层）
 #      Config 元数据（ENV/ENTRYPOINT/EXPOSE/CMD/WORKDIR/USER/LABEL）
@@ -110,4 +110,4 @@ log "体积对比（DISK / docker save + gzip）："
 report "$SRC"
 report "$DST"
 
-log "完成。验证：./scripts/verify.sh $DST <ACCESS_KEY>"
+log "完成。验证：./tests/verify.sh $DST <ACCESS_KEY>"

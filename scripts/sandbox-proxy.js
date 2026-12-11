@@ -26,7 +26,14 @@
  *   - CDP WS URL 重写结果带 Cache-Control: no-store（防 Host 头注入的缓存投毒），
  *     对外 Host 可用 CDP_PUBLIC_HOST 显式指定（网关部署推荐）
  *   - HTTP 方法白名单（拒 TRACE/CONNECT 等）；请求体 2MB 上限，超限 413
- *   - 全部自有响应带 X-Content-Type-Options: nosniff
+ *   - 全部自有响应带 Cache-Control: no-store + Referrer-Policy: no-referrer
+ *     + X-Content-Type-Options: nosniff（经 send() 统一注入）
+ *
+ * 超时策略：
+ *   - server.requestTimeout = 0：MCP streamable HTTP（SSE）长连接不受 Node
+ *     默认 300s 掐断（该 timer 请求开始时设置、响应完成才清除）
+ *   - server.keepAliveTimeout = 30s：防慢速请求占用连接
+ *   - upstream.setTimeout 60s 仅约束「上游响应头到达前」，响应开始后清零
  *
  * 环境变量：
  *   ACCESS_KEY            8-128 位 [A-Za-z0-9._~-]
@@ -116,12 +123,11 @@ function deny(res) {
 
 function fail(res, code, text) {
   if (!res.headersSent) {
-    res.writeHead(code, {
-      'Content-Type': 'text/plain; charset=utf-8',
-      'X-Content-Type-Options': 'nosniff',
-    });
+    // 与 deny() 保持一致：所有自有响应统一带安全头
+    send(res, code, { 'Content-Type': 'text/plain; charset=utf-8' }, text);
+  } else {
+    res.end(text);
   }
-  res.end(text);
 }
 
 // ---- 错误 Key 暴力破解限速（按来源 IP，60s 滑动窗口）----
@@ -310,6 +316,7 @@ function createAuthProxy({ listen, target, rewrite }) {
           ...upRes.headers,
           'content-length': Buffer.byteLength(body),
           'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer',
           'x-content-type-options': 'nosniff',
         });
         res.end(body);
@@ -485,6 +492,13 @@ const servers = [
 ];
 
 for (const [server, port, label] of servers) {
+  // SSE / 流式 HTTP 长连接不受 Node 默认 300s requestTimeout 掐断。
+  // requestTimeout 的 timer 在请求开始时设置、响应完成时才清除，
+  // 对 MCP streamable HTTP（SSE）这类响应不关闭的连接会在 5 分钟后强制断开。
+  // 请求体大小已由 MAX_BODY 2MB 上限约束，关掉 requestTimeout 不会放大攻击面。
+  server.requestTimeout = 0;
+  // keepAliveTimeout 防慢速请求占用连接（headersTimeout Node 默认 60s 已够用）
+  server.keepAliveTimeout = 30000;
   server.on('error', (err) => {
     console.error(`[sandbox-proxy] FATAL: ${label} 监听失败: ${err.message}`);
     process.exit(1);

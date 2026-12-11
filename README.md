@@ -46,10 +46,14 @@ tini (PID 1)
 ├── Dockerfile              # 多阶段构建（upx / builder / runtime 三阶段）
 ├── docker-compose.yml      # 本地/服务器部署编排
 ├── envd                    # AgentKit 平台管理服务二进制（Linux x86-64 静态编译）
-└── scripts/
-    ├── entrypoint.sh       # 进程管理：envd 常驻 + 各服务崩溃自动拉起 + fail-fast
-    ├── sandbox-proxy.js     # 三通道统一入口（noVNC + CDP + MCP，单进程）
-    └── verify.sh            # 部署后回归验证（24 项：鉴权/端口/渲染/进程）
+├── scripts/                # 运行时脚本（COPY 进容器）
+│   ├── entrypoint.sh       # 进程管理：envd 常驻 + 各服务崩溃自动拉起 + fail-fast
+│   └── sandbox-proxy.js     # 三通道统一入口（noVNC + CDP + MCP，单进程）
+├── tests/                  # 测试与审计（在宿主机运行，不进容器）
+│   ├── verify.sh            # 部署后回归验证（24 项：鉴权/端口/渲染/进程）
+│   └── security-audit.sh    # 攻击面实测（穿越/WS 绕过/Host 注入/限速/响应头）
+└── tools/                  # 构建/发布工具（在宿主机运行）
+    └── squash-image.sh      # 镜像摊平单层，发布包 250→236.5MB
 ```
 
 ## 端口说明
@@ -207,13 +211,13 @@ MCP   : https://8931-<sandboxID>.<domain>/<ACCESS_KEY>/mcp?access_token=<token>
 部署后可运行完整回归验证（24 项，含鉴权、端口、WS 握手、渲染、中文字形、进程存活）：
 
 ```bash
-./scripts/verify.sh <镜像名> <ACCESS_KEY>
+./tests/verify.sh <镜像名> <ACCESS_KEY>
 ```
 
 功能验证之外，发布前跑一次安全审计：
 
 ```bash
-./scripts/security-audit.sh 127.0.0.1:6080,9222,8931 <ACCESS_KEY>
+./tests/security-audit.sh 127.0.0.1:6080,9222,8931 <ACCESS_KEY>
 ```
 
 或手动快速验证：
@@ -259,7 +263,7 @@ VNC WebSocket 强制 `/<KEY>/websockify`，是 noVNC 唯一控制通道。
 | Host 头注入 | 重写出的 WS URL 响应强制 `Cache-Control: no-store`（阻断缓存投毒）；对外 Host 可用 `CDP_PUBLIC_HOST` 显式指定 |
 | HTTP 方法白名单 | 仅 GET/POST/PUT/DELETE/HEAD/OPTIONS，其余 405（TRACE 等不透传） |
 | 请求体上限 | 2MB，超限 413 并断连 |
-| 响应头 | 自有响应统一 `X-Content-Type-Options: nosniff` + `Referrer-Policy: no-referrer` |
+| 响应头 | 自有响应统一 `Cache-Control: no-store` + `Referrer-Policy: no-referrer` + `X-Content-Type-Options: nosniff` |
 | 路径穿越 | 静态目录用 `path.resolve` 严格前缀校验，实测 `../`、`%2e%2e`、双重编码均被拦 |
 
 ### 部署加固（docker-compose.yml）
@@ -271,7 +275,7 @@ VNC WebSocket 强制 `/<KEY>/websockify`，是 noVNC 唯一控制通道。
 ### 安全审计
 
 ```bash
-./scripts/security-audit.sh <host:ports> <KEY>   # 穿越/WS 绕过/Host 注入/限速/响应头 等 20+ 项
+./tests/security-audit.sh <host:ports> <KEY>   # 穿越/WS 绕过/Host 注入/限速/响应头 等 20+ 项
 ```
 
 ### 已知残余风险（发布即知情）
@@ -302,10 +306,10 @@ VNC WebSocket 强制 `/<KEY>/websockify`，是 noVNC 唯一控制通道。
 
 ### 摊平单层再发布（squash）
 
-`docker save` 里每层是独立 gzip blob，层与层之间没有跨层压缩。用 `scripts/squash-image.sh` 把镜像摊平为单层后，gzip 能对整个 rootfs 一次性压缩：
+`docker save` 里每层是独立 gzip blob，层与层之间没有跨层压缩。用 `tools/squash-image.sh` 把镜像摊平为单层后，gzip 能对整个 rootfs 一次性压缩：
 
 ```bash
-./scripts/squash-image.sh browser-sandbox-slim:v2 browser-sandbox-slim:v2-squashed
+./tools/squash-image.sh browser-sandbox-slim:v2 browser-sandbox-slim:v2-squashed
 ```
 
 | 形态 | DISK | 发布包（save + gzip） |
@@ -330,7 +334,7 @@ VNC WebSocket 强制 `/<KEY>/websockify`，是 noVNC 唯一控制通道。
 | noVNC | Python websockify | Node.js（静态页 + WS 一体，VNC WS 强制 Key） |
 | 自动连接 | 需手动点击 | 打开即自动连接 |
 | 鉴权 | 无 | 三通道统一路径式 Key + timingSafeEqual |
-| CDP WebSocket 地址 | `ws://` 固定 | 按 HTTPS 自动 `wss://`，可用 `CDP_WS_PROTO` 强制覆盖 |
+| CDP WebSocket 地址 | `ws://` 固定 | 按 HTTPS 自动 `wss://`，可用 `CDP_WS_PROTO` 强制覆盖（docker-compose 默认 `ws`，适配本地直连 http；AgentKit HTTPS 网关下应不设或设 `wss`） |
 | MCP 版本与上下文 | 固定版本、不共享 | 与上游对齐 `@playwright/mcp@0.0.86` + `--shared-browser-context` 共享登录态 |
 | 目标环境 | 通用 Docker | 重点适配 AgentKit MicroVM |
 
