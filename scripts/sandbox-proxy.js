@@ -16,16 +16,25 @@
  *   MCP    http://host:8931/<KEY>/mcp
  *
  * 为什么不用 Header：Playwright connect_over_cdp() 和 MCP 客户端只接受 URL，
- * 无法注入自定义请求头；路径式是唯一能同时覆盖 HTTP 请求和 WS 握手的方案。
+ * 无法注入自定义请求头；路径式是唯一能同时覆盖 HTTP 请求和 WebSocket 握手的方案。
  *
  * noVNC 静态文件（vnc.html / core/*.js / *.css）不含敏感信息，也不构成控制能力，
  * 免鉴权放行以保证页面能正常加载；真正能操控浏览器的只有 VNC WebSocket。
+ *
+ * 安全机制：
+ *   - Key 比较 crypto.timingSafeEqual；错误 Key 按来源 IP 限速（防暴力破解）
+ *   - CDP WS URL 重写结果带 Cache-Control: no-store（防 Host 头注入的缓存投毒），
+ *     对外 Host 可用 CDP_PUBLIC_HOST 显式指定（网关部署推荐）
+ *   - HTTP 方法白名单（拒 TRACE/CONNECT 等）；请求体 2MB 上限，超限 413
+ *   - 全部自有响应带 X-Content-Type-Options: nosniff
  *
  * 环境变量：
  *   ACCESS_KEY            8-128 位 [A-Za-z0-9._~-]
  *   NOVNC_PORT CDP_PORT MCP_PORT   对外监听端口（默认 6080 / 9222 / 8931）
  *   VNC_PORT              TigerVNC 端口（默认 5900）
  *   CDP_WS_PROTO          强制 ws / wss（默认按 x-forwarded-proto 推断，兜底 wss）
+ *   CDP_PUBLIC_HOST       重写 WS URL 时使用的对外 Host（默认取请求 Host 头）
+ *   AUTH_FAIL_LIMIT       60s 窗口内错误 Key 上限，超限 429（默认 30，0=关闭）
  */
 const net = require('net');
 const http = require('http');
@@ -51,6 +60,10 @@ const KEY_PREFIX = `/${ACCESS_KEY}`;
 const MAX_BODY = 2 * 1024 * 1024;        // 请求体上限（CDP/MCP 请求都很小）
 const UPSTREAM_TIMEOUT = 60000;          // 仅约束「上游响应头到达前」，避免半开连接堆积
 const MAX_BUFFERED = 4 * 1024 * 1024;    // VNC 背压阈值
+
+const AUTH_FAIL_LIMIT = parseInt(process.env.AUTH_FAIL_LIMIT || '30', 10);
+const PUBLIC_HOST = process.env.CDP_PUBLIC_HOST || '';
+const ALLOWED_METHODS = new Set(['GET', 'POST', 'PUT', 'DELETE', 'HEAD', 'OPTIONS']);
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -88,7 +101,12 @@ function decodePath(rawPath) {
 }
 
 function send(res, code, headers, body) {
-  res.writeHead(code, { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', ...headers });
+  res.writeHead(code, {
+    'Cache-Control': 'no-store',
+    'Referrer-Policy': 'no-referrer',
+    'X-Content-Type-Options': 'nosniff',
+    ...headers,
+  });
   res.end(body);
 }
 
@@ -97,8 +115,47 @@ function deny(res) {
 }
 
 function fail(res, code, text) {
-  if (!res.headersSent) res.writeHead(code, { 'Content-Type': 'text/plain; charset=utf-8' });
+  if (!res.headersSent) {
+    res.writeHead(code, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'X-Content-Type-Options': 'nosniff',
+    });
+  }
   res.end(text);
+}
+
+// ---- 错误 Key 暴力破解限速（按来源 IP，60s 滑动窗口）----
+const failWindow = new Map(); // ip -> {count, resetAt}
+
+function isThrottled(ip) {
+  if (AUTH_FAIL_LIMIT <= 0) return false;
+  const e = failWindow.get(ip);
+  return !!e && e.resetAt > Date.now() && e.count >= AUTH_FAIL_LIMIT;
+}
+
+function registerFail(ip) {
+  if (AUTH_FAIL_LIMIT <= 0) return;
+  const now = Date.now();
+  let e = failWindow.get(ip);
+  if (!e || e.resetAt <= now) { e = { count: 0, resetAt: now + 60000 }; failWindow.set(ip, e); }
+  e.count += 1;
+  // 防止 Map 被海量伪造 IP 撑爆
+  if (failWindow.size > 10000) {
+    for (const [k, v] of failWindow) if (v.resetAt <= now) failWindow.delete(k);
+    if (failWindow.size > 10000) failWindow.clear();
+  }
+}
+
+function clearFails(ip) { failWindow.delete(ip); }
+
+function tooMany(res) {
+  send(res, 429, { 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '60' },
+    'Too Many Requests');
+}
+
+function rejectSocket(socket, code, text) {
+  socket.write(`HTTP/1.1 ${code} ${text}\r\nConnection: close\r\n\r\n`);
+  socket.destroy();
 }
 
 /**
@@ -162,6 +219,20 @@ function detectWsProtocol(req) {
 }
 
 /**
+ * 重写 WS URL 时使用的对外 Host。
+ * 优先 CDP_PUBLIC_HOST（网关部署显式配置，最稳）；否则取请求 Host 头，
+ * 但只接受 host[:port] 字符形态（拒绝 / \ 空白等可注入字符），兜底用本地地址。
+ * 注意：Host 头可被客户端伪造，因此重写结果另带 Cache-Control: no-store，
+ * 使「缓存投毒让第三方拿到指向攻击者主机的 WS URL」不可行。
+ */
+function safeHostHeader(req, listenPort) {
+  if (PUBLIC_HOST) return PUBLIC_HOST;
+  const h = Array.isArray(req.headers.host) ? req.headers.host[0] : (req.headers.host || '');
+  if (/^[A-Za-z0-9._~\-\[\]:]{1,255}$/.test(h)) return h;
+  return `${req.socket.remoteAddress}:${listenPort}`;
+}
+
+/**
  * 把 Chrome 返回的内网 webSocketDebuggerUrl 改写成外部可达地址：
  *   ws://127.0.0.1:9223/devtools/... → [wss|ws]://<Host>/<KEY>/devtools/...
  * 并把 access_token 拼回 query，供平台网关对 WS 握手鉴权。
@@ -197,8 +268,18 @@ function rewriteCdpWs(body, hostHeader, wsProto, accessToken) {
  */
 function createAuthProxy({ listen, target, rewrite }) {
   const server = http.createServer((req, res) => {
+    const ip = req.socket.remoteAddress || '';
+    if (isThrottled(ip)) return tooMany(res);
+    if (!ALLOWED_METHODS.has(req.method)) return fail(res, 405, 'Method Not Allowed');
+    const declared = parseInt(req.headers['content-length'] || '0', 10);
+    if (declared > MAX_BODY) return fail(res, 413, 'Payload Too Large');
+
     const auth = authorize(req.url || '/');
-    if (!auth) return deny(res);
+    if (!auth) {
+      registerFail(ip);
+      return deny(res);
+    }
+    clearFails(ip);
 
     const upstream = http.request({
       host: TARGET_HOST,
@@ -218,14 +299,19 @@ function createAuthProxy({ listen, target, rewrite }) {
       const chunks = [];
       upRes.on('data', (c) => chunks.push(c));
       upRes.on('end', () => {
-        const hostHeader = req.headers.host || `${req.socket.remoteAddress}:${listen}`;
         const body = rewriteCdpWs(
           Buffer.concat(chunks).toString('utf8'),
-          hostHeader,
+          safeHostHeader(req, listen),
           detectWsProtocol(req),
           auth.accessToken,
         );
-        res.writeHead(upRes.statusCode, { ...upRes.headers, 'content-length': Buffer.byteLength(body) });
+        // no-store：防止含 Key 的 WS URL 被中间缓存复用（Host 头注入的缓存投毒）
+        res.writeHead(upRes.statusCode, {
+          ...upRes.headers,
+          'content-length': Buffer.byteLength(body),
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        });
         res.end(body);
       });
     });
@@ -239,18 +325,27 @@ function createAuthProxy({ listen, target, rewrite }) {
     let sent = 0;
     req.on('data', (c) => {
       sent += c.length;
-      if (sent > MAX_BODY) { req.destroy(); upstream.destroy(); }
+      if (sent > MAX_BODY) {
+        fail(res, 413, 'Payload Too Large');
+        req.destroy();
+        upstream.destroy();
+      }
     });
     req.pipe(upstream);
   });
 
   // WebSocket 升级：CDP 调试通道 / MCP streamable HTTP 都可能用到
   server.on('upgrade', (req, socket, head) => {
+    const ip = req.socket.remoteAddress || '';
+    if (isThrottled(ip)) return rejectSocket(socket, '429', 'Too Many Requests');
+
     const auth = authorize(req.url || '/');
     if (!auth) {
-      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
-      return socket.destroy();
+      registerFail(ip);
+      return rejectSocket(socket, '403', 'Forbidden');
     }
+    clearFails(ip);
+
     const conn = net.createConnection(target, TARGET_HOST, () => {
       const lines = [`${req.method} ${auth.path} HTTP/1.1`];
       for (const [k, v] of Object.entries(req.headers)) {
@@ -318,11 +413,15 @@ function createNoVncServer() {
 
   // ---- WS 升级：唯一控制通道，路径必须是 /<KEY>/websockify ----
   server.on('upgrade', (req, socket, head) => {
+    const ip = req.socket.remoteAddress || '';
+    if (isThrottled(ip)) return rejectSocket(socket, '429', 'Too Many Requests');
+
     const pathname = decodePath((req.url || '').split('?')[0]);
     if (pathname === null || !safeEqual(pathname, KEY_PREFIX + WS_PATH)) {
-      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
-      return socket.destroy();
+      registerFail(ip);
+      return rejectSocket(socket, '403', 'Forbidden');
     }
+    clearFails(ip);
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws));
   });
 

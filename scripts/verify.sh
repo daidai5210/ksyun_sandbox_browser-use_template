@@ -45,14 +45,16 @@ docker run -d --name "$NAME" --shm-size=2gb \
 ok "容器已启动"
 
 echo
-echo "--- 2. 等待服务就绪 ---"
-CDP_OK=000
+echo "--- 2. 等待服务就绪（CDP 200 且 MCP 上游可达）---"
+# playwright-mcp 启动比 CDP 慢，只等 CDP 会偶发在 MCP 未监听时打到 502
+CDP_OK=000; MCP_OK=000
 for i in $(seq 1 40); do
   CDP_OK=$(code "http://127.0.0.1:19222/$KEY/json/version")
-  [ "$CDP_OK" = "200" ] && break
+  MCP_OK=$(code "http://127.0.0.1:18931/$KEY/mcp")
+  [ "$CDP_OK" = "200" ] && [ "$MCP_OK" != "502" ] && [ "$MCP_OK" != "000" ] && break
   sleep 1
 done
-info "等待 $i 秒后 CDP 状态码=$CDP_OK"
+info "等待 $i 秒后 CDP=$CDP_OK MCP=$MCP_OK（MCP 就绪判据：非 502/000）"
 
 echo
 echo "--- 3. CDP / MCP 路径式鉴权（唯一方式）---"

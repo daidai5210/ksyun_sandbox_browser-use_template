@@ -210,6 +210,12 @@ MCP   : https://8931-<sandboxID>.<domain>/<ACCESS_KEY>/mcp?access_token=<token>
 ./scripts/verify.sh <镜像名> <ACCESS_KEY>
 ```
 
+功能验证之外，发布前跑一次安全审计：
+
+```bash
+./scripts/security-audit.sh 127.0.0.1:6080,9222,8931 <ACCESS_KEY>
+```
+
 或手动快速验证：
 
 ```bash
@@ -233,6 +239,51 @@ curl -s -o /dev/null -w "%{http_code}" http://localhost:8931/mcp
 # MCP 正确 Key（应 400，MCP 协议需带请求头，400 属正常）
 curl -s -o /dev/null -w "%{http_code}" http://localhost:8931/$KEY/mcp
 ```
+
+---
+
+## 安全模型与加固
+
+### 鉴权
+
+三通道（noVNC / CDP / MCP）统一路径式 Key：`crypto.timingSafeEqual` 常量时间比较，
+Key 格式 `^[A-Za-z0-9._~-]{8,128}$` 启动即校验，未配置生成一次性随机 Key 并告警。
+noVNC 静态文件（vnc.html 等前端代码）免鉴权——不含敏感信息且不构成控制能力；
+VNC WebSocket 强制 `/<KEY>/websockify`，是 noVNC 唯一控制通道。
+
+### 服务端加固（sandbox-proxy.js）
+
+| 机制 | 说明 |
+| :--- | :--- |
+| 暴力破解限速 | 按来源 IP 60s 滑动窗口，错误 Key 超阈值返回 429（`AUTH_FAIL_LIMIT`，默认 30，0=关闭） |
+| Host 头注入 | 重写出的 WS URL 响应强制 `Cache-Control: no-store`（阻断缓存投毒）；对外 Host 可用 `CDP_PUBLIC_HOST` 显式指定 |
+| HTTP 方法白名单 | 仅 GET/POST/PUT/DELETE/HEAD/OPTIONS，其余 405（TRACE 等不透传） |
+| 请求体上限 | 2MB，超限 413 并断连 |
+| 响应头 | 自有响应统一 `X-Content-Type-Options: nosniff` + `Referrer-Policy: no-referrer` |
+| 路径穿越 | 静态目录用 `path.resolve` 严格前缀校验，实测 `../`、`%2e%2e`、双重编码均被拦 |
+
+### 部署加固（docker-compose.yml）
+
+- 端口默认只绑 `127.0.0.1`——对外开放务必走 TLS 反代或平台网关
+- `cap_drop: ALL` + `no-new-privileges`（chromium `--no-sandbox` 不需要任何 capability）
+- 可选 `read_only` + tmpfs（更强隔离，但重启丢登录态，人机协同场景默认不开）
+
+### 安全审计
+
+```bash
+./scripts/security-audit.sh <host:ports> <KEY>   # 穿越/WS 绕过/Host 注入/限速/响应头 等 20+ 项
+```
+
+### 已知残余风险（发布即知情）
+
+1. **Key 在 URL 路径中**：Playwright/MCP 客户端只接受 URL，无法用 Header。
+   Key 会出现在网关访问日志与浏览器历史里，已用 no-store/no-referrer 缓解但无法根除。
+2. **ACCESS_KEY = 完整控制权**：拿 Key 即可完全操控浏览器；CDP 还可 `file://` 读容器内
+   文件（含 /proc/*/environ 里的 Key 本身）。Key 应按 root 凭据同等保管、定期轮换。
+3. **chromium --no-sandbox**：容器内渲染进程不隔离，页面 RCE 理论上可扩权到容器。
+   已用 cap_drop/no-new-privileges 收敛；再往上隔离要靠容器外（gVisor/Kata/独立 VM）。
+4. **envd :49983 无本项目鉴权**：平台管理服务，靠平台网关管控，禁止直接暴露公网。
+5. **传输层明文**：服务本身是 HTTP/WS，TLS 由网关/反代终结。
 
 ---
 
