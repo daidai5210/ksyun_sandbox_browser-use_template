@@ -249,6 +249,21 @@ curl -s -o /dev/null -w "%{http_code}" http://localhost:8931/$KEY/mcp
 
 > 说明：`docker images` 的 905 MB 是磁盘块占用，`docker export` 的 556 MB 是解包后的文件字节数，两者口径不同，不能互相换算。对外发布体积建议引用「镜像压缩包 ~250 MB」或「解包 rootfs ~556 MB」。
 
+### 摊平单层再发布（squash）
+
+`docker save` 里每层是独立 gzip blob，层与层之间没有跨层压缩。用 `scripts/squash-image.sh` 把镜像摊平为单层后，gzip 能对整个 rootfs 一次性压缩：
+
+```bash
+./scripts/squash-image.sh browser-sandbox-slim:v2 browser-sandbox-slim:v2-squashed
+```
+
+| 形态 | DISK | 发布包（save + gzip） |
+| :--- | :--- | :--- |
+| 分层（构建原样） | 905 MB | 250.3 MB |
+| **摊平单层（推荐发布）** | **838 MB** | **236.5 MB** |
+
+摊平后功能不变（`verify.sh` PASS=24 FAIL=0），Config 元数据（ENV / ENTRYPOINT exec 形式 / EXPOSE）由脚本自动还原。如交付通道支持 xz/zstd（如 registry 的 zstd media type），摊平后还能进一步到约 170-190 MB。
+
 精简手段包括：去 XFCE 桌面、Node.js 官方二进制只解运行时路径并 strip、去编译工具链、字体只留文泉驿微米黑、`--no-install-recommends`、去 Nginx/supervisord/Python3、静态 noVNC、多阶段构建、Chromium/locale 清理、mesa/LLVM/Z3 软件渲染栈删除（~191MB）、perl 全家删除（~54MB）、Vulkan 软件渲染栈删除、apt/dpkg/openssl 及连带库删除、gconv/xkb/zoneinfo 白名单、playwright 非运行时代码删除、UPX 压缩 envd/Xtigervnc。
 
 > UPX 的取舍：只压「exec 一次的小二进制」（envd 11.9M→3.5M、Xtigervnc 2.9M→1.0M）。chromium（317MB）与 node（82MB）不压——UPX 在 exec 时把整个镜像解压进内存且代码段变为匿名私有内存，chromium 解压必然超过 3 秒启动预算；node 压缩实测启动 1.5s→3.6s、内存 290→453MiB，留成构建开关 `NODE_UPX=1`，默认关闭。
